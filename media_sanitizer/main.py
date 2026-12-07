@@ -3,6 +3,12 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from media_sanitizer.audit import (
+    AuditSummary,
+    TrackProbe,
+    audit_library,
+    write_report,
+)
 from media_sanitizer.models import ScanSummary
 from media_sanitizer.repair import MkvRepairExecutor
 from media_sanitizer.scanner import scan_library
@@ -16,6 +22,10 @@ from media_sanitizer.workflow import (
 
 _SCAN_USAGE = "Usage: python -m media_sanitizer.main <directory>"
 _TRACKS_USAGE = "Usage: python -m media_sanitizer.main tracks <file.mkv>"
+_AUDIT_USAGE = (
+    "Usage: python -m media_sanitizer.main audit <directory> "
+    "[--report <file.csv>] [--exclude <directory>]..."
+)
 _REPAIR_USAGE = (
     "Usage: python -m media_sanitizer.main repair <file.mkv> <track-number> "
     "[--default true|false] [--name <name>] [--language <tag>] [--dry-run] "
@@ -163,6 +173,58 @@ def _run_repair(
     return 0
 
 
+def _run_audit(arguments: Sequence[str], *, probe: TrackProbe | None) -> int:
+    directory: Path | None = None
+    report: Path | None = None
+    exclude: list[str] = []
+    position = 1
+    while position < len(arguments):
+        argument = arguments[position]
+        if argument in {"--report", "--exclude"}:
+            if position + 1 >= len(arguments):
+                print(_AUDIT_USAGE)
+                return 2
+            value = arguments[position + 1]
+            if argument == "--report":
+                if report is not None:
+                    print("Error: --report may only be specified once")
+                    return 2
+                report = Path(value)
+            else:
+                exclude.append(value)
+            position += 2
+            continue
+        if argument.startswith("--") or directory is not None:
+            print(_AUDIT_USAGE)
+            return 2
+        directory = Path(argument)
+        position += 1
+
+    if directory is None:
+        print(_AUDIT_USAGE)
+        return 2
+    if not directory.is_dir():
+        print(f"Error: not a directory: {directory}")
+        return 1
+
+    results = []
+    for count, result in enumerate(
+        audit_library(directory, probe=probe, exclude=exclude), start=1
+    ):
+        results.append(result)
+        if count % 100 == 0:
+            print(f"Checked {count} files...", file=sys.stderr, flush=True)
+
+    if report is not None:
+        write_report(results, report)
+    for line in AuditSummary.from_results(results).lines():
+        print(line)
+    if report is not None:
+        print(f"Report written to: {report}")
+    print("Audit is read-only: no files were changed.")
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -170,6 +232,7 @@ def main(
     repair_executor: MkvRepairExecutor | None = None,
     repair_workflow: MkvRepairWorkflow | None = None,
     inspector: MkvInspector | None = None,
+    probe: TrackProbe | None = None,
 ) -> int:
     """Scan a directory or preview and confirm a metadata-only MKV repair."""
     arguments = sys.argv[1:] if argv is None else argv
@@ -181,6 +244,9 @@ def main(
             workflow=repair_workflow,
             executor=repair_executor,
         )
+
+    if arguments and arguments[0] == "audit":
+        return _run_audit(arguments, probe=probe)
 
     if arguments and arguments[0] == "tracks":
         if len(arguments) != 2:

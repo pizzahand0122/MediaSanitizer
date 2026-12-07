@@ -87,6 +87,24 @@ The command exits with status `0` after a successful scan, `1` when the supplied
 path is not a directory, and `2` when it is given anything other than one
 directory argument.
 
+### Audit a library (read-only)
+
+Check every video's tracks and write a CSV of files with problems:
+
+```bash
+media-sanitizer audit /data/media/Media --exclude /data/media/Media/Downloads \
+  --report audit.csv
+```
+
+The audit reads MKV, MP4, M4V, AVI and MOV files with `mkvmerge -J` and never
+changes them. It flags: no default audio or several defaults, a non-English
+default when English audio exists, a commentary track set as default, missing
+or unknown audio/subtitle languages, full (non-forced) subtitles that switch on
+by default over English audio, several default subtitles, and empty or
+unreadable files. Issues marked fixable can be corrected by the metadata-only
+MKV repair. Files with more than one hard link are marked `protected`: they are
+usually still seeding from a downloads folder, so repairs skip them.
+
 ### Inspect, preview, and repair
 
 First list an MKV file's tracks. This is read-only:
