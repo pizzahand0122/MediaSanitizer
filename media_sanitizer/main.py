@@ -1,19 +1,23 @@
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from media_sanitizer.models import ScanSummary
-from media_sanitizer.repair import (
-    MkvRepairExecutor,
-    MkvRepairPlan,
-    TrackMetadataChange,
-)
+from media_sanitizer.repair import MkvRepairExecutor
 from media_sanitizer.scanner import scan_library
+from media_sanitizer.workflow import (
+    MkvRepairWorkflow,
+    MkvInspector,
+    MkvTrack,
+    RepairRequest,
+)
 
 
 _SCAN_USAGE = "Usage: python -m media_sanitizer.main <directory>"
+_TRACKS_USAGE = "Usage: python -m media_sanitizer.main tracks <file.mkv>"
 _REPAIR_USAGE = (
-    "Usage: python -m media_sanitizer.main repair <file.mkv> <track-uid> "
+    "Usage: python -m media_sanitizer.main repair <file.mkv> <track-number> "
     "[--default true|false] [--name <name>] [--language <tag>] [--dry-run] "
     "[--keep-backup]"
 )
@@ -21,17 +25,22 @@ _REPAIR_USAGE = (
 
 def _parse_repair_arguments(
     arguments: Sequence[str],
-) -> tuple[MkvRepairPlan, bool, bool]:
+) -> tuple[RepairRequest, bool, bool]:
     if len(arguments) < 3:
         raise ValueError(_REPAIR_USAGE)
 
     path = Path(arguments[1])
     try:
-        track_uid = int(arguments[2])
+        track_number = int(arguments[2])
     except ValueError as error:
-        raise ValueError("track UID must be a positive integer") from error
+        raise ValueError("track number must be a positive integer") from error
+    if track_number <= 0:
+        raise ValueError("track number must be a positive integer")
 
-    values: dict[str, object] = {"track_uid": track_uid}
+    values: dict[str, object] = {
+        "path": path,
+        "track_number": track_number,
+    }
     dry_run = False
     keep_backup = False
     position = 3
@@ -65,24 +74,64 @@ def _parse_repair_arguments(
         values[key] = value
         position += 2
 
-    change = TrackMetadataChange(**values)
-    return MkvRepairPlan(path, (change,)), dry_run, keep_backup
+    request = RepairRequest(**values)
+    if (
+        request.default is None
+        and request.name is None
+        and request.language is None
+    ):
+        raise ValueError("repair must modify at least one property")
+    return request, dry_run, keep_backup
+
+
+class _InjectedExecutorInspector:
+    """Compatibility adapter for callers that inject only an executor."""
+
+    def __init__(self, track_number: int) -> None:
+        self.track_number = track_number
+
+    def inspect(self, path: Path) -> tuple[MkvTrack, ...]:
+        return (
+            MkvTrack(
+                self.track_number,
+                self.track_number,
+                "selected",
+                "unknown codec",
+                False,
+            ),
+        )
 
 
 def _run_repair(
     arguments: Sequence[str],
     *,
     input_fn: Callable[[], str],
-    executor: MkvRepairExecutor,
+    workflow: MkvRepairWorkflow | None,
+    executor: MkvRepairExecutor | None,
 ) -> int:
     try:
-        plan, dry_run, keep_backup = _parse_repair_arguments(arguments)
+        request, dry_run, keep_backup = _parse_repair_arguments(arguments)
+        if workflow is None:
+            workflow = MkvRepairWorkflow(
+                inspector=(
+                    _InjectedExecutorInspector(request.track_number)
+                    if executor is not None
+                    else None
+                ),
+                executor=executor,
+            )
+        prepared = workflow.prepare(request)
     except (TypeError, ValueError) as error:
         print(f"Error: {error}")
         return 2
+    except (FileNotFoundError, OSError) as error:
+        print(f"Error: cannot inspect repair target: {error}")
+        return 1
+    except Exception as error:
+        print(f"Error: metadata detection failed: {error}")
+        return 1
 
-    print("Repair plan (metadata only):")
-    print(plan.preview(executor.executable))
+    print(prepared.preview)
     if dry_run:
         print("Dry run: no changes made.")
         return 0
@@ -97,9 +146,12 @@ def _run_repair(
         return 0
 
     try:
-        result = executor.execute(
-            plan, confirmed=True, keep_backup=keep_backup
+        result = workflow.apply(
+            prepared, confirmed=True, keep_backup=keep_backup
         )
+    except subprocess.CalledProcessError:
+        print("Error: repair tool failed; the original file was restored.")
+        return 1
     except Exception as error:
         print(f"Error: repair failed: {error}")
         return 1
@@ -116,6 +168,8 @@ def main(
     *,
     input_fn: Callable[[], str] = input,
     repair_executor: MkvRepairExecutor | None = None,
+    repair_workflow: MkvRepairWorkflow | None = None,
+    inspector: MkvInspector | None = None,
 ) -> int:
     """Scan a directory or preview and confirm a metadata-only MKV repair."""
     arguments = sys.argv[1:] if argv is None else argv
@@ -124,8 +178,27 @@ def main(
         return _run_repair(
             arguments,
             input_fn=input_fn,
-            executor=repair_executor or MkvRepairExecutor(),
+            workflow=repair_workflow,
+            executor=repair_executor,
         )
+
+    if arguments and arguments[0] == "tracks":
+        if len(arguments) != 2:
+            print(_TRACKS_USAGE)
+            return 2
+        try:
+            tracks = (inspector or MkvInspector()).inspect(arguments[1])
+        except Exception as error:
+            print(f"Error: metadata detection failed: {error}")
+            return 1
+        if not tracks:
+            print("No tracks found.")
+            return 0
+        print(f"Tracks in {arguments[1]}:")
+        for track in tracks:
+            default = " [default]" if track.default else ""
+            print(f"  {track.label}{default}")
+        return 0
 
     if len(arguments) != 1:
         print(_SCAN_USAGE)

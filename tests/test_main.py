@@ -8,6 +8,7 @@ from unittest.mock import patch
 from media_sanitizer.main import main
 from media_sanitizer.models import FileScanResult
 from media_sanitizer.repair import RepairResult
+from media_sanitizer.workflow import MkvTrack
 
 
 class MainTests(unittest.TestCase):
@@ -239,6 +240,33 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertIn("at least one property", output.getvalue())
         self.assertEqual(executor.calls, [])
+
+
+class TrackCliTests(unittest.TestCase):
+    class Inspector:
+        def inspect(self, path):
+            return (
+                MkvTrack(1, 999, "video", "AVC/H.264", True),
+                MkvTrack(2, 123, "audio", "AAC", False, "Main", "en-US"),
+            )
+
+    def test_lists_user_facing_track_numbers_without_identifiers(self):
+        output = StringIO()
+
+        with redirect_stdout(output):
+            exit_code = main(
+                ["tracks", "movie.mkv"], inspector=self.Inspector()
+            )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(
+            output.getvalue(),
+            "Tracks in movie.mkv:\n"
+            "  Track 1 (video, AVC/H.264) [default]\n"
+            "  Track 2 (audio, AAC, en-US, Main)\n",
+        )
+        self.assertNotIn("999", output.getvalue())
+        self.assertNotIn("123", output.getvalue())
 
 
 if __name__ == "__main__":

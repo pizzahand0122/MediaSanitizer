@@ -202,12 +202,12 @@ class MkvRepairExecutor:
             track.get("properties", {}).get("uid"): track
             for track in document.get("tracks", ())
         }
-        for change in plan.changes:
+        for track_number, change in enumerate(plan.changes, start=1):
             try:
                 properties = tracks[change.track_uid]["properties"]
             except (KeyError, TypeError) as error:
                 raise ValueError(
-                    f"validation could not find track UID {change.track_uid}"
+                    f"validation could not find selected track {track_number}"
                 ) from error
             expected = {
                 "default_track": change.default,
@@ -222,7 +222,7 @@ class MkvRepairExecutor:
                     actual_value = ""
                 if actual_value != expected_value:
                     raise ValueError(
-                        f"validation failed for track UID {change.track_uid}: "
+                        f"validation failed for selected track {track_number}: "
                         f"{property_name} is {actual_value!r}, expected "
                         f"{expected_value!r}"
                     )
