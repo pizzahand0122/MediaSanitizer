@@ -8,7 +8,7 @@ results that can be written as a report.
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -28,6 +28,8 @@ class Track:
     forced: bool = False
     name: str | None = None
     language: str | None = None
+    # mkvmerge's own track ID, used to select tracks when remuxing.
+    id: int | None = field(default=None, compare=False)
 
     @property
     def is_english(self) -> bool:
@@ -108,6 +110,10 @@ class TrackProbe:
         self.timeout = timeout
 
     def tracks(self, path: Path) -> tuple[Track, ...]:
+        return self.describe(path)[0]
+
+    def describe(self, path: Path) -> tuple[tuple[Track, ...], int | None]:
+        """Return a file's tracks and its duration in nanoseconds, if known."""
         try:
             completed = self._runner(
                 (self.executable, "-J", str(path)),
@@ -149,9 +155,13 @@ class TrackProbe:
                         or properties.get("language")
                         or None
                     ),
+                    id=track.get("id") if isinstance(track.get("id"), int) else None,
                 )
             )
-        return tuple(tracks)
+        duration = (container.get("properties") or {}).get("duration")
+        if not isinstance(duration, int) or isinstance(duration, bool):
+            duration = None
+        return tuple(tracks), duration
 
 
 def _first_line(*texts: str | None) -> str:

@@ -1,3 +1,4 @@
+import csv
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -5,13 +6,21 @@ from pathlib import Path
 
 from media_sanitizer.audit import (
     AuditSummary,
+    ProbeError,
     TrackProbe,
     audit_library,
+    is_protected,
     write_report,
+)
+from media_sanitizer.clean import (
+    CleanExecutor,
+    CleanPlan,
+    CleanPolicy,
+    plan_clean,
 )
 from media_sanitizer.models import ScanSummary
 from media_sanitizer.repair import MkvRepairExecutor
-from media_sanitizer.scanner import scan_library
+from media_sanitizer.scanner import scan, scan_library
 from media_sanitizer.workflow import (
     MkvRepairWorkflow,
     MkvInspector,
@@ -25,6 +34,11 @@ _TRACKS_USAGE = "Usage: python -m media_sanitizer.main tracks <file.mkv>"
 _AUDIT_USAGE = (
     "Usage: python -m media_sanitizer.main audit <directory> "
     "[--report <file.csv>] [--exclude <directory>]..."
+)
+_CLEAN_USAGE = (
+    "Usage: python -m media_sanitizer.main clean <directory-or-file.mkv> "
+    "[--exclude <directory>]... [--dry-run] [--limit <n>] [--details] "
+    "[--drop-commentary] [--keep-backup] [--report <file.csv>]"
 )
 _REPAIR_USAGE = (
     "Usage: python -m media_sanitizer.main repair <file.mkv> <track-number> "
@@ -225,6 +239,198 @@ def _run_audit(arguments: Sequence[str], *, probe: TrackProbe | None) -> int:
     return 0
 
 
+def _parse_clean_arguments(arguments: Sequence[str]) -> dict[str, object]:
+    options: dict[str, object] = {
+        "target": None,
+        "exclude": [],
+        "dry_run": False,
+        "limit": None,
+        "details": False,
+        "drop_commentary": False,
+        "keep_backup": False,
+        "report": None,
+    }
+    flags = {
+        "--dry-run": "dry_run",
+        "--details": "details",
+        "--drop-commentary": "drop_commentary",
+        "--keep-backup": "keep_backup",
+    }
+    position = 1
+    while position < len(arguments):
+        argument = arguments[position]
+        if argument in flags:
+            options[flags[argument]] = True
+            position += 1
+            continue
+        if argument in {"--exclude", "--limit", "--report"}:
+            if position + 1 >= len(arguments):
+                raise ValueError(f"{argument} requires a value")
+            value = arguments[position + 1]
+            if argument == "--exclude":
+                options["exclude"].append(value)
+            elif argument == "--limit":
+                try:
+                    options["limit"] = int(value)
+                except ValueError as error:
+                    raise ValueError("--limit must be a positive number") from error
+                if options["limit"] <= 0:
+                    raise ValueError("--limit must be a positive number")
+            else:
+                options["report"] = Path(value)
+            position += 2
+            continue
+        if argument.startswith("--") or options["target"] is not None:
+            raise ValueError(_CLEAN_USAGE)
+        options["target"] = Path(argument)
+        position += 1
+    if options["target"] is None:
+        raise ValueError(_CLEAN_USAGE)
+    return options
+
+
+def _human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(value) < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{size} B"
+
+
+def _run_clean(
+    arguments: Sequence[str],
+    *,
+    input_fn: Callable[[], str],
+    probe: TrackProbe | None,
+    executor: CleanExecutor | None,
+) -> int:
+    try:
+        options = _parse_clean_arguments(arguments)
+    except ValueError as error:
+        print(error if str(error).startswith("Usage") else f"Error: {error}")
+        return 2
+
+    target: Path = options["target"]
+    probe = probe or TrackProbe()
+    if target.is_file():
+        files = [target]
+    elif target.is_dir():
+        excluded = [Path(item).resolve() for item in options["exclude"]]
+        files = [
+            path
+            for path in scan(target)
+            if not any(path.resolve().is_relative_to(item) for item in excluded)
+        ]
+    else:
+        print(f"Error: not a file or directory: {target}")
+        return 1
+
+    policy = CleanPolicy(keep_commentary=not options["drop_commentary"])
+    plans: list[CleanPlan] = []
+    rows: list[list[str]] = []
+    skipped_format = skipped_seeding = unreadable = 0
+    for count, path in enumerate(files, start=1):
+        if count % 100 == 0:
+            print(f"Checked {count} files...", file=sys.stderr, flush=True)
+        if path.suffix.lower() != ".mkv":
+            skipped_format += 1
+            continue
+        try:
+            tracks = probe.tracks(path)
+            plan = plan_clean(path, tracks, policy)
+        except (ProbeError, ValueError, OSError) as error:
+            unreadable += 1
+            rows.append([str(path), "unreadable", "", "", str(error)])
+            continue
+        if not plan.has_changes:
+            continue
+        if is_protected(path):
+            skipped_seeding += 1
+            rows.append(
+                [str(path), "skipped: seeding", plan.describe_removed(),
+                 plan.describe_defaults(), ""]
+            )
+            continue
+        if options["limit"] is not None and len(plans) >= options["limit"]:
+            continue
+        plans.append(plan)
+
+    removed = sum(len(plan.remove) for plan in plans)
+    if options["details"] or (options["limit"] and len(plans) <= 20):
+        for plan in plans:
+            for line in plan.preview_lines():
+                print(line)
+    print(f"MKV files to rewrite: {len(plans)}")
+    print(f"Tracks to remove: {removed}")
+    print(f"Skipped, still seeding: {skipped_seeding}")
+    print(f"Skipped, not MKV: {skipped_format}")
+    if unreadable:
+        print(f"Skipped, unreadable: {unreadable}")
+
+    def write_rows(extra: list[list[str]]) -> None:
+        if options["report"] is None:
+            return
+        with options["report"].open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(("path", "outcome", "removed", "default changes", "notes"))
+            writer.writerows(extra + rows)
+
+    if options["dry_run"] or not plans:
+        write_rows(
+            [[str(p.path), "planned", p.describe_removed(), p.describe_defaults(), ""]
+             for p in plans]
+        )
+        print("Dry run: no files were changed." if plans else "Nothing to change.")
+        return 0
+
+    print(
+        f"Type 'yes' to rewrite {len(plans)} files (video is copied, not "
+        "re-encoded): ",
+        end="",
+        flush=True,
+    )
+    try:
+        response = input_fn()
+    except EOFError:
+        response = ""
+    if response.strip().casefold() != "yes":
+        write_rows([])
+        print("Cancelled. No files were changed.")
+        return 0
+
+    executor = executor or CleanExecutor(probe=probe)
+    outcomes: list[list[str]] = []
+    saved = failed = 0
+    for number, plan in enumerate(plans, start=1):
+        try:
+            result = executor.execute(
+                plan, confirmed=True, keep_backup=options["keep_backup"]
+            )
+        except Exception as error:
+            failed += 1
+            outcomes.append(
+                [str(plan.path), "failed (original kept)", plan.describe_removed(),
+                 plan.describe_defaults(), str(error)]
+            )
+            print(f"[{number}/{len(plans)}] FAILED {plan.path.name}: {error}")
+            continue
+        saved += result.old_size - result.new_size
+        note = f"saved {_human_size(result.old_size - result.new_size)}"
+        if result.backup_path:
+            note += f"; backup {result.backup_path}"
+        outcomes.append(
+            [str(plan.path), "cleaned", plan.describe_removed(),
+             plan.describe_defaults(), note]
+        )
+        print(f"[{number}/{len(plans)}] cleaned {plan.path.name} ({note})", flush=True)
+
+    write_rows(outcomes)
+    print(f"Cleaned: {len(plans) - failed}, failed: {failed}")
+    print(f"Space saved: {_human_size(saved)}")
+    return 1 if failed else 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -233,6 +439,7 @@ def main(
     repair_workflow: MkvRepairWorkflow | None = None,
     inspector: MkvInspector | None = None,
     probe: TrackProbe | None = None,
+    clean_executor: CleanExecutor | None = None,
 ) -> int:
     """Scan a directory or preview and confirm a metadata-only MKV repair."""
     arguments = sys.argv[1:] if argv is None else argv
@@ -243,6 +450,11 @@ def main(
             input_fn=input_fn,
             workflow=repair_workflow,
             executor=repair_executor,
+        )
+
+    if arguments and arguments[0] == "clean":
+        return _run_clean(
+            arguments, input_fn=input_fn, probe=probe, executor=clean_executor
         )
 
     if arguments and arguments[0] == "audit":

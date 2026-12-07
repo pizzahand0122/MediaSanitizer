@@ -105,6 +105,35 @@ unreadable files. Issues marked fixable can be corrected by the metadata-only
 MKV repair. Files with more than one hard link are marked `protected`: they are
 usually still seeding from a downloads folder, so repairs skip them.
 
+### Clean MKV files (remove extra languages)
+
+`clean` rewrites MKV files so they keep only English audio and subtitles (plus
+tracks with no language set, which might be English) and play the right tracks
+by default. Video and kept tracks are copied as they are, never re-encoded.
+
+```bash
+media-sanitizer clean /data/media/Media --exclude /data/media/Media/Downloads \
+  --dry-run --report clean-plan.csv
+media-sanitizer clean "/data/media/Media/Movies/Some Movie (2001)" --keep-backup
+```
+
+Rules:
+
+- English audio plays by default; other audio languages are removed. Files with
+  no English audio keep all their audio, so foreign films still play.
+- Commentary tracks are kept but never the default (`--drop-commentary` removes
+  them).
+- Non-English subtitles are removed. Over English audio only forced English
+  subtitles (signs, foreign dialogue) turn on; over other audio the English
+  subtitles turn on.
+- Hard-linked files (still seeding) and non-MKV files are skipped.
+
+Each file is remuxed to a hidden temporary file in the same folder. It is checked
+for the expected tracks, default flags and length before the original is
+swapped out; on any failure the original is left untouched. `--keep-backup`
+keeps the original as `<name>.mediasanitizer.bak`. Nothing happens until you
+type the full word `yes`. `--limit N` cleans only the first N files.
+
 ### Inspect, preview, and repair
 
 First list an MKV file's tracks. This is read-only:
