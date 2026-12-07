@@ -181,7 +181,7 @@ class ProbeTests(unittest.TestCase):
             tracks,
             (
                 Track(1, "video", "AVC", default=True),
-                Track(2, "audio", "AAC", True, False, "Stereo", "en"),
+                Track(2, "audio", "AAC", True, False, "Stereo", "eng"),
                 Track(3, "subtitles", "SRT", False, True, None, "eng"),
             ),
         )

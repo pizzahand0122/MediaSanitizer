@@ -394,6 +394,8 @@ def _run_clean(
         response = input_fn()
     except EOFError:
         response = ""
+    if not sys.stdin.isatty():
+        print()
     if response.strip().casefold() != "yes":
         write_rows([])
         print("Cancelled. No files were changed.")

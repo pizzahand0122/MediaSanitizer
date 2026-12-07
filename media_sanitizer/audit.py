@@ -150,9 +150,12 @@ class TrackProbe:
                     default=bool(properties.get("default_track", False)),
                     forced=bool(properties.get("forced_track", False)),
                     name=properties.get("track_name") or None,
+                    # Prefer the ISO 639-2 code: mkvmerge always writes it,
+                    # while the IETF tag only appears in some files, so the
+                    # same track reads the same before and after a remux.
                     language=(
-                        properties.get("language_ietf")
-                        or properties.get("language")
+                        properties.get("language")
+                        or properties.get("language_ietf")
                         or None
                     ),
                     id=track.get("id") if isinstance(track.get("id"), int) else None,
