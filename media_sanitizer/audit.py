@@ -67,7 +67,7 @@ class AuditResult:
 
 
 def language_is_known(language: str | None) -> bool:
-    return bool(language) and language.casefold() not in {"und", "zxx", "mis"}
+    return bool(language) and language.casefold() not in {"und", "zxx", "mis", "any"}
 
 
 def language_is_english(language: str | None) -> bool:
@@ -193,17 +193,21 @@ def check_tracks(tracks: Iterable[Track], *, mkv: bool = True) -> tuple[Issue, .
         known = [track for track in audio if track.language_known]
         defaults = [track for track in audio if track.default]
 
-        if not known:
+        several = len(audio) > 1
+
+        # A single audio track always plays, so its flags and language only
+        # matter once there is a choice to make.
+        if not known and several:
             add(
                 "AUDIO_LANGUAGE_UNKNOWN",
                 "Audio language is not set, so players can't tell it's English.",
                 fixable=True,
             )
-        elif not english:
+        elif known and not english:
             languages = ", ".join(sorted({str(t.language) for t in known}))
             add("NO_ENGLISH_AUDIO", f"No English audio (has: {languages}).")
 
-        if not defaults:
+        if not defaults and several:
             add("NO_DEFAULT_AUDIO", "No audio track is marked default.", fixable=True)
         elif len(defaults) > 1:
             numbers = ", ".join(str(t.number) for t in defaults)
@@ -248,6 +252,8 @@ def check_tracks(tracks: Iterable[Track], *, mkv: bool = True) -> tuple[Issue, .
                 fixable=True,
             )
         default_audio = next((t for t in audio if t.default), None)
+        if default_audio is None and len(audio) == 1:
+            default_audio = audio[0]
         audio_is_english = default_audio is not None and default_audio.is_english
         always_on = [t for t in default_subs if not t.forced]
         if audio_is_english and always_on:

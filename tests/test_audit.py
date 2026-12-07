@@ -75,7 +75,15 @@ class CheckTrackTests(unittest.TestCase):
         self.assertEqual(codes(()), ["NO_VIDEO", "NO_AUDIO"])
 
     def test_no_default_audio(self):
-        self.assertEqual(codes((video(), audio(2))), ["NO_DEFAULT_AUDIO"])
+        self.assertEqual(codes((video(), audio(2), audio(3, "jpn"))), ["NO_DEFAULT_AUDIO"])
+
+    def test_single_audio_track_needs_no_flag_or_language(self):
+        self.assertEqual(codes((video(), audio(2, "und"))), [])
+        self.assertEqual(codes((video(), audio(2, "any"))), [])
+
+    def test_single_unflagged_english_audio_still_checks_subtitles(self):
+        tracks = (video(), audio(2), subs(3, default=True))
+        self.assertEqual(codes(tracks), ["SUBTITLES_ON_BY_DEFAULT"])
 
     def test_multiple_default_audio(self):
         tracks = (video(), audio(2, default=True), audio(3, "jpn", default=True))
@@ -107,7 +115,7 @@ class CheckTrackTests(unittest.TestCase):
         self.assertEqual(codes(tracks), ["NO_ENGLISH_AUDIO"])
 
     def test_unknown_audio_language(self):
-        tracks = (video(), audio(2, "und", default=True))
+        tracks = (video(), audio(2, "und", default=True), audio(3, "und"))
         self.assertEqual(codes(tracks), ["AUDIO_LANGUAGE_UNKNOWN"])
 
     def test_full_subtitles_on_by_default_with_english_audio(self):
@@ -132,7 +140,7 @@ class CheckTrackTests(unittest.TestCase):
         self.assertEqual(codes(tracks), ["SUBTITLE_LANGUAGE_UNKNOWN"])
 
     def test_non_mkv_issues_are_never_fixable(self):
-        issues = check_tracks((video(), audio(2)), mkv=False)
+        issues = check_tracks((video(), audio(2), audio(3)), mkv=False)
         self.assertEqual([i.code for i in issues], ["NO_DEFAULT_AUDIO"])
         self.assertFalse(issues[0].fixable)
 
@@ -263,7 +271,7 @@ class AuditCommandTests(unittest.TestCase):
             before = movie.stat().st_mtime_ns
             report = root / "out.csv"
             output = StringIO()
-            probe = FakeProbe(tracks=(video(), audio(2)))
+            probe = FakeProbe(tracks=(video(), audio(2), audio(3)))
             with redirect_stdout(output), redirect_stderr(StringIO()):
                 exit_code = main(["audit", directory, "--report", str(report)], probe=probe)
             self.assertEqual(exit_code, 0)
